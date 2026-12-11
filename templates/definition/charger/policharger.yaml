@@ -3,7 +3,6 @@ products:
   - brand: Policharger
     description:
       generic: IN, NW, ÖN, OUT, PRO (8.1 series)
-capabilities: ["meter"]
 requirements:
   description:
     de: |

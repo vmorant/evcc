@@ -8,7 +8,6 @@ import (
 
 	"github.com/evcc-io/evcc/api"
 	"github.com/evcc-io/evcc/util"
-	"github.com/evcc-io/evcc/util/grid"
 	"github.com/evcc-io/evcc/util/modbus"
 )
 
@@ -205,17 +204,26 @@ func (wb *Policharger) MaxCurrent(current int64) error {
 	}
 
 	amps := uint16(current)
-	wb.current = amps
 
 	charging, err := wb.charging()
 	if err != nil {
 		return err
 	}
 
-	if !charging {
-		return wb.arm(amps)
+	if charging {
+		err = wb.regulate(amps)
+	} else {
+		err = wb.arm(amps)
 	}
 
+	if err == nil {
+		wb.current = amps
+	}
+
+	return err
+}
+
+func (wb *Policharger) regulate(amps uint16) error {
 	if err := wb.set(polRegSetpoint, amps); err != nil {
 		return err
 	}
@@ -238,14 +246,6 @@ func (wb *Policharger) chargeCurrent() (float64, error) {
 		return 0, err
 	}
 	return float64(binary.BigEndian.Uint16(b)), nil
-}
-
-var _ api.Meter = (*Policharger)(nil)
-
-// CurrentPower implements the api.Meter interface
-func (wb *Policharger) CurrentPower() (float64, error) {
-	i, err := wb.chargeCurrent()
-	return grid.CurrentToPower(i, wb.phases), err
 }
 
 var _ api.PhaseCurrents = (*Policharger)(nil)
