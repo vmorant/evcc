@@ -14,13 +14,14 @@ import (
 // Policharger charger implementation for the Ulartec Policharger 8.1 series.
 //
 // The charger runs in normally locked mode as documented by the vendor: reg 80 is kept
-// at 16 A or more while idle, reg 44 caps the current and reg 88 starts and stops
-// charging. Starting through reg 80 alone takes about 205 s, stopping about 55 s.
+// at 16 A or more while idle and reg 88 starts and stops charging. Starting through
+// reg 80 alone takes about 205 s, stopping about 55 s.
 type Policharger struct {
-	conn    *modbus.Connection
-	phases  int
-	current uint16
-	limit   uint16 // last value written to reg 44
+	conn     *modbus.Connection
+	phases   int
+	current  uint16
+	pending  uint16 // current to apply once the session has started
+	charging bool
 }
 
 const (
@@ -29,7 +30,6 @@ const (
 	polRegCurrent    = 37
 	polRegConnected  = 39 // 0 while locked
 	polRegCharging   = 41
-	polRegLimit      = 44
 	polRegSetpoint   = 80
 	polRegPinPlugged = 86 // valid in normally locked mode
 	polRegLock       = 88 // 0 charging allowed, 1 locked
@@ -83,19 +83,14 @@ func NewPolicharger(ctx context.Context, settings modbus.Settings) (api.Charger,
 		return nil, errors.New("lock type must be set to 1 (normally locked) in the charger menu")
 	}
 
-	if wb.limit, err = wb.get(polRegLimit); err != nil {
-		return nil, err
+	if wb.charging, err = wb.isCharging(); err != nil || wb.charging {
+		return wb, err
 	}
 
 	// an armed and unlocked charger would start without evcc enabling it
-	charging, err := wb.charging()
-	if err != nil {
-		return nil, err
-	}
-
 	if enabled, err := wb.Enabled(); err != nil {
 		return nil, err
-	} else if enabled && !charging {
+	} else if enabled {
 		if err := wb.set(polRegLock, 1); err != nil {
 			return nil, err
 		}
@@ -117,29 +112,31 @@ func (wb *Policharger) set(reg, val uint16) error {
 	return err
 }
 
-func (wb *Policharger) charging() (bool, error) {
+func (wb *Policharger) isCharging() (bool, error) {
 	v, err := wb.get(polRegCharging)
 	return v != 0, err
 }
 
-// arm caps the current and keeps the setpoint high enough for the next start.
-// Reg 80 is only written on change, writing it restarts the start delay.
+// arm keeps the setpoint high enough for the next start, a lower current is applied
+// once charging. Raising reg 80 from below the start threshold restarts the start delay.
 func (wb *Policharger) arm(amps uint16) error {
-	if wb.limit != amps {
-		if err := wb.set(polRegLimit, amps); err != nil {
-			return err
-		}
-		wb.limit = amps
-	}
-
 	setpoint := max(amps, polArmCurrent)
 
 	v, err := wb.get(polRegSetpoint)
-	if err != nil || v == setpoint {
+	if err == nil && v != setpoint {
+		err = wb.set(polRegSetpoint, setpoint)
+	}
+
+	if err != nil {
 		return err
 	}
 
-	return wb.set(polRegSetpoint, setpoint)
+	wb.pending = 0
+	if setpoint != amps {
+		wb.pending = amps
+	}
+
+	return nil
 }
 
 // Status implements the api.Charger interface
@@ -149,8 +146,25 @@ func (wb *Policharger) Status() (api.ChargeStatus, error) {
 		return api.StatusNone, err
 	}
 
-	if binary.BigEndian.Uint16(b[4:]) != 0 {
+	charging := binary.BigEndian.Uint16(b[4:]) != 0
+	wasCharging := wb.charging
+	wb.charging = charging
+
+	if charging {
+		if wb.pending != 0 {
+			if err := wb.set(polRegSetpoint, wb.pending); err != nil {
+				return api.StatusNone, err
+			}
+			wb.pending = 0
+		}
 		return api.StatusC, nil
+	}
+
+	// re-arm after every session so the start delay has passed before the next one
+	if wasCharging {
+		if err := wb.arm(max(wb.current, 6)); err != nil {
+			return api.StatusNone, err
+		}
 	}
 
 	plugged, err := wb.get(polRegPinPlugged)
@@ -180,7 +194,7 @@ func (wb *Policharger) Enable(enable bool) error {
 	}
 
 	// arm only between sessions, never while one is starting or stopping
-	charging, err := wb.charging()
+	charging, err := wb.isCharging()
 	if err == nil && !charging {
 		err = wb.arm(max(wb.current, 6))
 	}
@@ -205,13 +219,14 @@ func (wb *Policharger) MaxCurrent(current int64) error {
 
 	amps := uint16(current)
 
-	charging, err := wb.charging()
+	charging, err := wb.isCharging()
 	if err != nil {
 		return err
 	}
 
 	if charging {
-		err = wb.regulate(amps)
+		err = wb.set(polRegSetpoint, amps)
+		wb.pending = 0
 	} else {
 		err = wb.arm(amps)
 	}
@@ -221,22 +236,6 @@ func (wb *Policharger) MaxCurrent(current int64) error {
 	}
 
 	return err
-}
-
-func (wb *Policharger) regulate(amps uint16) error {
-	if err := wb.set(polRegSetpoint, amps); err != nil {
-		return err
-	}
-
-	// the cap is only raised while charging to keep its writes rare
-	if amps > wb.limit {
-		if err := wb.set(polRegLimit, amps); err != nil {
-			return err
-		}
-		wb.limit = amps
-	}
-
-	return nil
 }
 
 // chargeCurrent returns the measured current, the sensor may show a residual value while idle
