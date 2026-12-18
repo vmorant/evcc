@@ -13,3 +13,5 @@ The previous 0.318.1 build is in this branch's history.
 `evcc_0.320.0-policharger_linux-amd64.gz`: version 0.320.0-policharger.1, official evcc tag 0.320.0 with the Policharger driver files copied on top (same driver as 0.319.1-policharger). Built with Go 1.27.0, `CGO_ENABLED=0`, `-tags=release`. Uncompressed SHA-256 starts with `9a2af0f7b94d2e11`.
 
 `evcc_pr36960-58e75b9_linux-amd64.gz`: version 0.320.0-pr36960, branch `feat/policharger` of evcc-io/evcc at commit 58e75b9 (pull request evcc-io/evcc#36960 by premultiply), built unchanged for hardware testing. Built with Go 1.27.0, `CGO_ENABLED=0`, `-tags=release`. Uncompressed SHA-256 starts with `e86b3dbf2c8d59d9`. Requires a sponsor token.
+
+`evcc_0.321.1-policharger_linux-amd64.gz`: version 0.321.1-policharger.1, official evcc tag 0.321.1 with the Policharger driver files copied on top (same driver as 0.320.0-policharger, template now declares `protocols: [modbus]` as required since 0.321). Built with Go 1.27.0, `CGO_ENABLED=0`, `-tags=release`. Uncompressed SHA-256 starts with `0898c67965934ce9`.
